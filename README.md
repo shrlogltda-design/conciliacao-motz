@@ -84,3 +84,5 @@ Alternativa: se você já tem a planilha consolidada gerada em outro lugar, cliq
 **"LibreOffice não encontrado"** — O `packages.txt` já instala. Se estiver rodando local, instale via `sudo apt install libreoffice`.
 
 **Timeout na conciliação** — Arquivos muito grandes. Aumente `timeout=300` na chamada `subprocess.run` no `app.py`.
+
+
