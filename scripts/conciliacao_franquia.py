@@ -13,13 +13,17 @@ Gera:
 - Excel visual com cores (igual ao MOTZ)
 - CSV planilha_padrao.csv pra importação no ATUA Pianetto
 
-v1.0
+v1.1 — FIX: suporta PDFs com colunas adicionais "Desc." e "Tx. Desc." (layout novo
+             do Mais Frete, dez/2026) e PROCESSA MÚLTIPLOS MOVIMENTOS no mesmo PDF
+             (cada linha carrega o seu Título do movimento correto).
+v1.0 — Versão inicial.
 """
 import io
 import re
 import openpyxl
 from openpyxl.styles import PatternFill, Font, Alignment
 import pdfplumber
+
 
 # ============================================================
 # Utilitários
@@ -68,36 +72,76 @@ def fmt_rs(v):
 # ============================================================
 # Parser PDF Pianetto (Título Débito × Contrato de Frete)
 # ============================================================
-# Linhas de adiantamento NÃO têm peso saída/chegada
-RE_ADTO = re.compile(
-    r'^ADAPTA\s+\S+\s+(.+?)\s+'                # filial, data_rec, usuario+motorista (lazy)
-    r'(\d{2}/\d{2}/\d{2,4})\s+'                # data emissão CF
-    r'([A-Z]{3}\d[A-Z0-9]\d{2}|[A-Z]{3}\d{4})\s+'  # placa (Mercosul ou antiga)
-    r'(\d+)\s+'                                 # Nr. Doc
-    r'(\d+)\s+'                                 # Parcela
-    r'Adiantam\s+'                              # Tipo
-    r'([\d.,]+)\s+'                             # Valor (bruto)
-    r'([\d.,]+)\s+'                             # Pedágio
-    r'([\d.,]+)\s+'                             # Quebra
-    r'([\d.,]+)\s+'                             # Outros
-    r'([\d.,]+)'                                # Total (líquido)
-)
-# Linhas de saldo TÊM peso saída + chegada
-RE_SALDO = re.compile(
+# v1.1 — Layout NOVO (dez/2026+): tem colunas "Desc." e "Tx. Desc." antes do Total
+#   Valor | Ped. | Quebra | Outros | Desc. | Tx. Desc. | Total
+# v1.0 — Layout ANTIGO: sem Desc./Tx. Desc.
+#   Valor | Ped. | Quebra | Outros | Total
+
+# NOVO Adiantamento (7 números no final)
+RE_ADTO_NEW = re.compile(
     r'^ADAPTA\s+\S+\s+(.+?)\s+'
     r'(\d{2}/\d{2}/\d{2,4})\s+'
-    r'([\d.,]+)\s+'                             # Peso saída
-    r'([\d.,]+)\s+'                             # Peso chegada
+    r'([A-Z]{3}\d[A-Z0-9]\d{2}|[A-Z]{3}\d{4})\s+'
+    r'(\d+)\s+'
+    r'(\d+)\s+'
+    r'Adiantam\s+'
+    r'([\d.,]+)\s+'   # 6: Valor (bruto)
+    r'([\d.,]+)\s+'   # 7: Pedágio
+    r'([\d.,]+)\s+'   # 8: Quebra
+    r'([\d.,]+)\s+'   # 9: Outros
+    r'([\d.,]+)\s+'   # 10: Desc.
+    r'([\d.,]+)\s+'   # 11: Tx. Desc.
+    r'([\d.,]+)'      # 12: Total (líquido)
+)
+# NOVO Saldo (tem peso saída/chegada + 7 números)
+RE_SALDO_NEW = re.compile(
+    r'^ADAPTA\s+\S+\s+(.+?)\s+'
+    r'(\d{2}/\d{2}/\d{2,4})\s+'
+    r'([\d.,]+)\s+'                             # 3: Peso saída
+    r'([\d.,]+)\s+'                             # 4: Peso chegada
     r'([A-Z]{3}\d[A-Z0-9]\d{2}|[A-Z]{3}\d{4})\s+'
     r'(\d+)\s+'
     r'(\d+)\s+'
     r'Saldo\s+'
-    r'([\d.,]+)\s+'
-    r'([\d.,]+)\s+'
-    r'([\d.,]+)\s+'
-    r'([\d.,]+)\s+'
-    r'([\d.,]+)'
+    r'([\d.,]+)\s+'   # 8: Valor (bruto)
+    r'([\d.,]+)\s+'   # 9: Pedágio
+    r'([\d.,]+)\s+'   # 10: Quebra
+    r'([\d.,]+)\s+'   # 11: Outros
+    r'([\d.,]+)\s+'   # 12: Desc.
+    r'([\d.,]+)\s+'   # 13: Tx. Desc.
+    r'([\d.,]+)'      # 14: Total (líquido)
 )
+# ANTIGO Adiantamento (5 números)
+RE_ADTO_OLD = re.compile(
+    r'^ADAPTA\s+\S+\s+(.+?)\s+'
+    r'(\d{2}/\d{2}/\d{2,4})\s+'
+    r'([A-Z]{3}\d[A-Z0-9]\d{2}|[A-Z]{3}\d{4})\s+'
+    r'(\d+)\s+'
+    r'(\d+)\s+'
+    r'Adiantam\s+'
+    r'([\d.,]+)\s+'   # 6: Valor
+    r'([\d.,]+)\s+'   # 7: Pedágio
+    r'([\d.,]+)\s+'   # 8: Quebra
+    r'([\d.,]+)\s+'   # 9: Outros
+    r'([\d.,]+)'      # 10: Total
+)
+# ANTIGO Saldo
+RE_SALDO_OLD = re.compile(
+    r'^ADAPTA\s+\S+\s+(.+?)\s+'
+    r'(\d{2}/\d{2}/\d{2,4})\s+'
+    r'([\d.,]+)\s+'
+    r'([\d.,]+)\s+'
+    r'([A-Z]{3}\d[A-Z0-9]\d{2}|[A-Z]{3}\d{4})\s+'
+    r'(\d+)\s+'
+    r'(\d+)\s+'
+    r'Saldo\s+'
+    r'([\d.,]+)\s+'   # 8: Valor
+    r'([\d.,]+)\s+'   # 9: Pedágio
+    r'([\d.,]+)\s+'   # 10: Quebra
+    r'([\d.,]+)\s+'   # 11: Outros
+    r'([\d.,]+)'      # 12: Total
+)
+
 RE_TITULO_MOV = re.compile(r'Título\s+(\d+)\s+Nr')
 RE_MOVIMENTO = re.compile(r'Nr\.\s*Movimento\s+(\d+)')
 RE_VL_MOV = re.compile(r'Vl\.\s*Movimento\s+([\d.,]+)')
@@ -107,12 +151,18 @@ RE_DT_MOV = re.compile(r'Dt\.\s*Movimento\s+(\d{2}/\d{2}/\d{4})')
 def read_pianetto_pdf(pdf_bytes):
     """
     Lê o PDF de Título Débito × Contrato de Frete da Pianetto.
+    v1.1: suporta múltiplos MOVIMENTOS no mesmo PDF (cada linha carrega o
+    seu titulo_mov/nr_movimento específico, não só o primeiro).
+
     Retorna dict com:
-      - titulo_mov: número do título financeiro do movimento (ex: 9642)
-      - nr_movimento: nº do movimento (ex: 4246)
-      - vl_movimento: valor total do movimento
-      - dt_movimento: data do movimento
-      - linhas: lista de dicts com cada carta frete (adto ou saldo)
+      - titulo_mov: título do PRIMEIRO movimento (compatibilidade)
+      - nr_movimento: nº do PRIMEIRO movimento (compatibilidade)
+      - vl_movimento: SOMA de todos os movimentos do PDF
+      - dt_movimento: data do PRIMEIRO movimento
+      - movimentos: lista de dicts (um por movimento) com nr_movimento,
+                    titulo_mov, vl_movimento, dt_movimento
+      - linhas: lista de dicts com cada carta frete — cada uma tem os
+                campos 'titulo_mov' e 'nr_movimento' do seu movimento
     """
     if hasattr(pdf_bytes, "read"):
         pdf_source = pdf_bytes
@@ -124,8 +174,25 @@ def read_pianetto_pdf(pdf_bytes):
         "nr_movimento": None,
         "vl_movimento": 0.0,
         "dt_movimento": None,
+        "movimentos": [],
         "linhas": [],
     }
+
+    # Estado corrente ao varrer o PDF (muda a cada novo movimento)
+    cur_titulo = None
+    cur_movimento = None
+    cur_vl_mov = 0.0
+    cur_dt_mov = None
+
+    def _flush_movimento():
+        """Sempre que um novo movimento começa, salva o anterior na lista."""
+        if cur_movimento is not None:
+            result["movimentos"].append({
+                "nr_movimento": cur_movimento,
+                "titulo_mov": cur_titulo,
+                "vl_movimento": cur_vl_mov,
+                "dt_movimento": cur_dt_mov,
+            })
 
     with pdfplumber.open(pdf_source) as pdf:
         for page in pdf.pages:
@@ -135,32 +202,45 @@ def read_pianetto_pdf(pdf_bytes):
             for line in text.split("\n"):
                 line = line.strip()
 
-                # Captura metadados do movimento (uma única vez)
-                if result["titulo_mov"] is None:
-                    m = RE_TITULO_MOV.search(line)
-                    if m:
-                        result["titulo_mov"] = m.group(1)
-                if result["nr_movimento"] is None:
-                    m = RE_MOVIMENTO.search(line)
-                    if m:
-                        result["nr_movimento"] = m.group(1)
-                if not result["vl_movimento"]:
-                    m = RE_VL_MOV.search(line)
-                    if m:
-                        result["vl_movimento"] = parse_currency(m.group(1))
-                if result["dt_movimento"] is None:
-                    m = RE_DT_MOV.search(line)
-                    if m:
-                        result["dt_movimento"] = m.group(1)
+                # Detectar início de um novo MOVIMENTO
+                m = RE_MOVIMENTO.search(line)
+                if m:
+                    novo_mov = m.group(1)
+                    if cur_movimento is not None and novo_mov != cur_movimento:
+                        _flush_movimento()
+                        cur_titulo = None
+                        cur_vl_mov = 0.0
+                        cur_dt_mov = None
+                    cur_movimento = novo_mov
+                m = RE_VL_MOV.search(line)
+                if m and cur_vl_mov == 0.0:
+                    cur_vl_mov = parse_currency(m.group(1))
+                m = RE_DT_MOV.search(line)
+                if m and cur_dt_mov is None:
+                    cur_dt_mov = m.group(1)
+                m = RE_TITULO_MOV.search(line)
+                if m and cur_titulo is None:
+                    cur_titulo = m.group(1)
+
+                # Metadados globais (do primeiro movimento) — compatibilidade
+                if result["titulo_mov"] is None and cur_titulo is not None:
+                    result["titulo_mov"] = cur_titulo
+                if result["nr_movimento"] is None and cur_movimento is not None:
+                    result["nr_movimento"] = cur_movimento
+                if result["dt_movimento"] is None and cur_dt_mov is not None:
+                    result["dt_movimento"] = cur_dt_mov
 
                 if not line.startswith("ADAPTA"):
                     continue
 
-                m = RE_ADTO.match(line)
+                # Tenta primeiro o layout NOVO (7 colunas numéricas)
+                m = RE_ADTO_NEW.match(line)
                 if m:
                     motorista_chunk = m.group(1).strip()
                     motorista = motorista_chunk.split(" ", 2)[-1] if " " in motorista_chunk else motorista_chunk
                     result["linhas"].append({
+                        "titulo_mov": cur_titulo,
+                        "nr_movimento": cur_movimento,
                         "motorista": motorista,
                         "data_emi_cf": m.group(2),
                         "peso_saida": 0.0,
@@ -173,15 +253,19 @@ def read_pianetto_pdf(pdf_bytes):
                         "pedagio": parse_currency(m.group(7)),
                         "quebra": parse_currency(m.group(8)),
                         "outros": parse_currency(m.group(9)),
-                        "total": parse_currency(m.group(10)),
+                        "desconto": parse_currency(m.group(10)),
+                        "tx_desconto": parse_currency(m.group(11)),
+                        "total": parse_currency(m.group(12)),
                     })
                     continue
 
-                m = RE_SALDO.match(line)
+                m = RE_SALDO_NEW.match(line)
                 if m:
                     motorista_chunk = m.group(1).strip()
                     motorista = motorista_chunk.split(" ", 2)[-1] if " " in motorista_chunk else motorista_chunk
                     result["linhas"].append({
+                        "titulo_mov": cur_titulo,
+                        "nr_movimento": cur_movimento,
                         "motorista": motorista,
                         "data_emi_cf": m.group(2),
                         "peso_saida": parse_currency(m.group(3)),
@@ -194,8 +278,67 @@ def read_pianetto_pdf(pdf_bytes):
                         "pedagio": parse_currency(m.group(9)),
                         "quebra": parse_currency(m.group(10)),
                         "outros": parse_currency(m.group(11)),
+                        "desconto": parse_currency(m.group(12)),
+                        "tx_desconto": parse_currency(m.group(13)),
+                        "total": parse_currency(m.group(14)),
+                    })
+                    continue
+
+                # Fallback: layout ANTIGO (5 colunas numéricas)
+                m = RE_ADTO_OLD.match(line)
+                if m:
+                    motorista_chunk = m.group(1).strip()
+                    motorista = motorista_chunk.split(" ", 2)[-1] if " " in motorista_chunk else motorista_chunk
+                    result["linhas"].append({
+                        "titulo_mov": cur_titulo,
+                        "nr_movimento": cur_movimento,
+                        "motorista": motorista,
+                        "data_emi_cf": m.group(2),
+                        "peso_saida": 0.0,
+                        "peso_chegada": 0.0,
+                        "placa": m.group(3),
+                        "nr_doc": m.group(4),
+                        "parcela": m.group(5),
+                        "tipo": "A",
+                        "valor": parse_currency(m.group(6)),
+                        "pedagio": parse_currency(m.group(7)),
+                        "quebra": parse_currency(m.group(8)),
+                        "outros": parse_currency(m.group(9)),
+                        "desconto": 0.0,
+                        "tx_desconto": 0.0,
+                        "total": parse_currency(m.group(10)),
+                    })
+                    continue
+
+                m = RE_SALDO_OLD.match(line)
+                if m:
+                    motorista_chunk = m.group(1).strip()
+                    motorista = motorista_chunk.split(" ", 2)[-1] if " " in motorista_chunk else motorista_chunk
+                    result["linhas"].append({
+                        "titulo_mov": cur_titulo,
+                        "nr_movimento": cur_movimento,
+                        "motorista": motorista,
+                        "data_emi_cf": m.group(2),
+                        "peso_saida": parse_currency(m.group(3)),
+                        "peso_chegada": parse_currency(m.group(4)),
+                        "placa": m.group(5),
+                        "nr_doc": m.group(6),
+                        "parcela": m.group(7),
+                        "tipo": "S",
+                        "valor": parse_currency(m.group(8)),
+                        "pedagio": parse_currency(m.group(9)),
+                        "quebra": parse_currency(m.group(10)),
+                        "outros": parse_currency(m.group(11)),
+                        "desconto": 0.0,
+                        "tx_desconto": 0.0,
                         "total": parse_currency(m.group(12)),
                     })
+
+    # Último movimento do PDF
+    _flush_movimento()
+
+    # vl_movimento global = soma de todos
+    result["vl_movimento"] = sum(m["vl_movimento"] for m in result["movimentos"])
 
     return result
 
@@ -207,15 +350,12 @@ def read_adapta_xls(xls_bytes):
     """
     Lê o XLS de Cobrança ATUA da Adapta.
     Retorna dict indexado por nr_doc (sem parcela) com lista de títulos por doc.
-    Cada título tem: nr_titulo, nr_ctrc, vl_total, vl_quebra_avaria, ds_placa,
-    nm_motorista, nr_doc_anterior, nr_nf, nm_pessoa_matriz.
     """
     if hasattr(xls_bytes, "read"):
         raw = xls_bytes.read()
     else:
         raw = xls_bytes
 
-    # XLS antigo precisa conversão via LibreOffice (mesma estratégia do MOTZ)
     import tempfile, os, subprocess, shutil
     tmpdir = tempfile.mkdtemp(prefix="franquia_xls_")
     in_path = os.path.join(tmpdir, "input.xls")
@@ -223,7 +363,6 @@ def read_adapta_xls(xls_bytes):
         f.write(raw)
 
     xlsx_path = None
-    # Detecta se já é XLSX
     if raw[:4] == b"PK\x03\x04":
         xlsx_path = in_path
     else:
@@ -248,7 +387,6 @@ def read_adapta_xls(xls_bytes):
     wb = openpyxl.load_workbook(xlsx_path, data_only=True)
     ws = wb.active
 
-    # Detecta cabeçalho: linha 1 = totais; linha 2 = cabeçalho de colunas
     expected = {"nr_titulo", "nr_ctrc", "nr_doc_anterior", "vl_total"}
     row1 = [str(ws.cell(1, c).value or "").strip() for c in range(1, ws.max_column + 1)]
     data_start = 2
@@ -272,7 +410,6 @@ def read_adapta_xls(xls_bytes):
         doc_ant = get(r, "nr_doc_anterior")
         if doc_ant is None or str(doc_ant).strip() == "":
             continue
-        # Split por "/" e normaliza
         doc_num = str(doc_ant).split("/")[0].strip()
         if "." in doc_num:
             doc_num = doc_num.split(".")[0]
@@ -307,16 +444,10 @@ def read_adapta_xls(xls_bytes):
 def reconcile_franquia(pianetto_data, adapta_data):
     """
     Cruza Pianetto (PDF) × Adapta (XLS).
-
-    Para cada linha Pianetto, escolhe a entry Adapta com vl_total mais próximo
-    do valor bruto da Pianetto (entre as ainda não usadas). Se não houver match
-    por nr_doc, marca como NÃO ENCONTRADO.
-
-    Retorna lista de dicts (1 por linha Pianetto) já cruzada.
+    v1.1: usa o titulo_mov/nr_movimento de CADA linha (não mais o global),
+    pra funcionar com PDFs que têm múltiplos movimentos.
     """
     by_doc = adapta_data["by_doc"]
-    titulo_mov = pianetto_data.get("titulo_mov") or ""
-
     matched_titulos = set()
     results = []
 
@@ -330,32 +461,36 @@ def reconcile_franquia(pianetto_data, adapta_data):
                       if (doc, c["nr_titulo"]) not in matched_titulos]
             if not livres:
                 livres = candidatos
-            # Match por valor bruto mais próximo
             livres.sort(key=lambda c: abs(c["vl_total"] - p["valor"]))
             pick = livres[0]
             matched_titulos.add((doc, pick["nr_titulo"]))
+
+        base_row = {
+            "Nr. Movimento": p.get("nr_movimento"),
+            "Titulo Mov": p.get("titulo_mov"),
+            "Dt. Movimento": pianetto_data.get("dt_movimento"),
+            "Nr. Doc. (Pianetto)": doc,
+            "Tipo": p["tipo"],
+            "Placa": p["placa"],
+            "Motorista": p["motorista"],
+            "Data Emissão CF": p["data_emi_cf"],
+            "Peso Saída": p["peso_saida"],
+            "Peso Chegada": p["peso_chegada"],
+            "Valor Bruto Pianetto": p["valor"],
+            "Pedágio": p["pedagio"],
+            "Quebra Pianetto": p["quebra"],
+            "Outros": p["outros"],
+            "Desconto": p.get("desconto", 0.0),
+            "Tx. Desconto": p.get("tx_desconto", 0.0),
+            "Total Pago Pianetto": p["total"],
+        }
 
         if pick:
             diff = round(pick["vl_total"] - p["valor"], 2)
             status = "OK" if abs(diff) < 0.01 else (
                 "ADAPTA MAIOR" if diff > 0 else "ADAPTA MENOR"
             )
-            row = {
-                "Nr. Movimento": pianetto_data.get("nr_movimento"),
-                "Dt. Movimento": pianetto_data.get("dt_movimento"),
-                "Titulo Mov": titulo_mov,
-                "Nr. Doc. (Pianetto)": doc,
-                "Tipo": p["tipo"],
-                "Placa": p["placa"],
-                "Motorista": p["motorista"],
-                "Data Emissão CF": p["data_emi_cf"],
-                "Peso Saída": p["peso_saida"],
-                "Peso Chegada": p["peso_chegada"],
-                "Valor Bruto Pianetto": p["valor"],
-                "Pedágio": p["pedagio"],
-                "Quebra Pianetto": p["quebra"],
-                "Outros": p["outros"],
-                "Total Pago Pianetto": p["total"],
+            base_row.update({
                 "nr_titulo Adapta": pick["nr_titulo"],
                 "nr_ctrc Adapta": pick["nr_ctrc"],
                 "vl_total Adapta": pick["vl_total"],
@@ -363,24 +498,9 @@ def reconcile_franquia(pianetto_data, adapta_data):
                 "Placa Adapta": pick["ds_placa"],
                 "Diferença Adapta×Pianetto": diff,
                 "Status": status,
-            }
+            })
         else:
-            row = {
-                "Nr. Movimento": pianetto_data.get("nr_movimento"),
-                "Dt. Movimento": pianetto_data.get("dt_movimento"),
-                "Titulo Mov": titulo_mov,
-                "Nr. Doc. (Pianetto)": doc,
-                "Tipo": p["tipo"],
-                "Placa": p["placa"],
-                "Motorista": p["motorista"],
-                "Data Emissão CF": p["data_emi_cf"],
-                "Peso Saída": p["peso_saida"],
-                "Peso Chegada": p["peso_chegada"],
-                "Valor Bruto Pianetto": p["valor"],
-                "Pedágio": p["pedagio"],
-                "Quebra Pianetto": p["quebra"],
-                "Outros": p["outros"],
-                "Total Pago Pianetto": p["total"],
+            base_row.update({
                 "nr_titulo Adapta": None,
                 "nr_ctrc Adapta": None,
                 "vl_total Adapta": None,
@@ -388,8 +508,9 @@ def reconcile_franquia(pianetto_data, adapta_data):
                 "Placa Adapta": None,
                 "Diferença Adapta×Pianetto": None,
                 "Status": "NÃO ENCONTRADO",
-            }
-        results.append(row)
+            })
+
+        results.append(base_row)
 
     return results
 
@@ -398,10 +519,7 @@ def reconcile_franquia(pianetto_data, adapta_data):
 # Gerador do CSV padrão (importação no ATUA Pianetto)
 # ============================================================
 def generate_csv_baixa(results):
-    """
-    Gera o CSV planilha_padrao.csv exatamente no formato do ATUA.
-    Só inclui linhas que deram match (Status != NÃO ENCONTRADO).
-    """
+    """Gera o CSV planilha_padrao.csv exatamente no formato do ATUA."""
     import csv
     buf = io.StringIO()
     fieldnames = [
@@ -435,10 +553,10 @@ def generate_csv_baixa(results):
 # Gerador Excel visual com cores
 # ============================================================
 COLORS_EXCEL = {
-    "OK":             {"bg": "C8E6C9", "fg": "1B5E20"},  # verde
-    "ADAPTA MAIOR":   {"bg": "FFCDD2", "fg": "B71C1C"},  # vermelho
-    "ADAPTA MENOR":   {"bg": "BBDEFB", "fg": "0D47A1"},  # azul
-    "NÃO ENCONTRADO": {"bg": "FFE0B2", "fg": "E65100"},  # laranja
+    "OK":             {"bg": "C8E6C9", "fg": "1B5E20"},
+    "ADAPTA MAIOR":   {"bg": "FFCDD2", "fg": "B71C1C"},
+    "ADAPTA MENOR":   {"bg": "BBDEFB", "fg": "0D47A1"},
+    "NÃO ENCONTRADO": {"bg": "FFE0B2", "fg": "E65100"},
 }
 
 
@@ -448,36 +566,44 @@ def generate_excel_franquia(results, pianetto_data, adapta_data):
     ws = wb.active
     ws.title = "Conciliação Franquia"
 
-    # Cabeçalho do movimento
     ws["A1"] = "Conciliação Franquia × Franqueadora — ADAPTA × PIANETTO"
     ws["A1"].font = Font(bold=True, size=14)
     ws.merge_cells("A1:I1")
 
-    ws["A2"] = f"Movimento: {pianetto_data.get('nr_movimento','?')}"
-    ws["D2"] = f"Data: {pianetto_data.get('dt_movimento','?')}"
-    ws["G2"] = f"Valor: {fmt_rs(pianetto_data.get('vl_movimento', 0))}"
-    ws["A3"] = f"Título Mov: {pianetto_data.get('titulo_mov','?')}"
-    ws["D3"] = f"Linhas Pianetto: {len(results)}"
+    # Resumo por movimento (v1.1)
+    movs = pianetto_data.get("movimentos", [])
+    if len(movs) > 1:
+        resumo = " | ".join(
+            f"Mov {m['nr_movimento']} (Tít {m['titulo_mov']}): {fmt_rs(m['vl_movimento'])}"
+            for m in movs
+        )
+        ws["A2"] = resumo
+        ws["A3"] = f"Total do PDF: {fmt_rs(pianetto_data.get('vl_movimento', 0))}"
+    else:
+        ws["A2"] = f"Movimento: {pianetto_data.get('nr_movimento','?')}"
+        ws["D2"] = f"Data: {pianetto_data.get('dt_movimento','?')}"
+        ws["G2"] = f"Valor: {fmt_rs(pianetto_data.get('vl_movimento', 0))}"
+        ws["A3"] = f"Título Mov: {pianetto_data.get('titulo_mov','?')}"
+
+    ws["A4"] = f"Linhas Pianetto: {len(results)}"
     sem_match = sum(1 for r in results if r["Status"] == "NÃO ENCONTRADO")
     com_match = len(results) - sem_match
-    ws["G3"] = f"Match: {com_match}/{len(results)}"
+    ws["D4"] = f"Match: {com_match}/{len(results)}"
 
-    # Cabeçalhos da tabela
     headers = [
-        "Nr. Movimento", "Dt. Movimento", "Titulo Mov", "Nr. Doc. (Pianetto)",
+        "Nr. Movimento", "Titulo Mov", "Nr. Doc. (Pianetto)",
         "Tipo", "Placa", "Motorista", "Data Emissão CF",
         "Valor Bruto Pianetto", "Quebra Pianetto", "Total Pago Pianetto",
         "nr_titulo Adapta", "nr_ctrc Adapta", "vl_total Adapta",
         "vl_quebra_avaria Adapta", "Diferença Adapta×Pianetto", "Status",
     ]
-    row_header = 5
+    row_header = 6
     for ci, h in enumerate(headers, 1):
         cell = ws.cell(row=row_header, column=ci, value=h)
         cell.font = Font(bold=True)
         cell.fill = PatternFill("solid", fgColor="E8E8E8")
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    # Dados
     money_cols = {"Valor Bruto Pianetto", "Quebra Pianetto", "Total Pago Pianetto",
                   "vl_total Adapta", "vl_quebra_avaria Adapta",
                   "Diferença Adapta×Pianetto"}
@@ -489,7 +615,6 @@ def generate_excel_franquia(results, pianetto_data, adapta_data):
             if h in money_cols and v is not None:
                 cell.number_format = 'R$ #,##0.00'
 
-        # Colorir linha pelo status
         status = r.get("Status", "")
         color = COLORS_EXCEL.get(status)
         if color:
@@ -498,15 +623,14 @@ def generate_excel_franquia(results, pianetto_data, adapta_data):
                 ws.cell(row=ri, column=ci).fill = fill
                 ws.cell(row=ri, column=ci).font = Font(color=color["fg"])
 
-    # Largura das colunas
     widths = {
-        "A": 13, "B": 13, "C": 12, "D": 16, "E": 6, "F": 11, "G": 25, "H": 14,
-        "I": 17, "J": 14, "K": 17, "L": 14, "M": 14, "N": 14, "O": 18, "P": 18, "Q": 16,
+        "A": 13, "B": 12, "C": 16, "D": 6, "E": 11, "F": 25, "G": 14,
+        "H": 17, "I": 14, "J": 17, "K": 14, "L": 14, "M": 14, "N": 18, "O": 18, "P": 16,
     }
     for col, w in widths.items():
         ws.column_dimensions[col].width = w
 
-    ws.freeze_panes = "A6"
+    ws.freeze_panes = "A7"
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -517,11 +641,7 @@ def generate_excel_franquia(results, pianetto_data, adapta_data):
 # Função orquestradora (uso interno do dashboard)
 # ============================================================
 def rodar_conciliacao_franquia(pdf_bytes, xls_bytes):
-    """
-    Função principal chamada pelo dashboard. Recebe os bytes dos arquivos
-    e retorna o tuple (results, pianetto_data, adapta_data, csv_bytes,
-    xlsx_bytes, n_csv_rows).
-    """
+    """Função principal chamada pelo dashboard."""
     pianetto_data = read_pianetto_pdf(pdf_bytes)
     adapta_data = read_adapta_xls(xls_bytes)
     results = reconcile_franquia(pianetto_data, adapta_data)
@@ -556,6 +676,9 @@ if __name__ == "__main__":
         f.write(csv_bytes)
 
     print(f"Linhas Pianetto: {len(results)}")
+    print(f"Movimentos: {len(pianetto_data['movimentos'])}")
+    for m in pianetto_data["movimentos"]:
+        print(f"  - Mov {m['nr_movimento']} (Tít {m['titulo_mov']}): {fmt_rs(m['vl_movimento'])}")
     print(f"Match: {sum(1 for r in results if r['Status'] != 'NÃO ENCONTRADO')}")
     print(f"Excel: {args.out}")
     print(f"CSV: {args.csv} ({n_csv} linhas)")
